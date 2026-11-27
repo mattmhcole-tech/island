@@ -14,7 +14,10 @@ $Config = @{
   CompactWidth       = 210      # width of the small pill
   ExpandedWidth      = 440      # width when hovered
   TopOffset          = 6        # gap from the top of the screen
+  HoverDelayMs       = 140      # how long the mouse must rest on it before it opens (click opens instantly)
   CollapseDelayMs    = 250      # how long after the mouse leaves before it shrinks
+  ShowNowPlaying     = $true    # album art, song + waveform from any app using Windows media controls
+  ShowStats          = $true    # Wi-Fi, CPU and memory chips in the expanded panel
   LowBatteryAlerts   = @(20, 10) # battery % that trigger a red alert
   AutoHideFullscreen = $true    # hide while a fullscreen app is in front
   AlertSeconds       = 2.6      # how long charger/battery alerts stay up
@@ -94,6 +97,21 @@ namespace Island {
     public static void Close(IntPtr h) { PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); }
     public static IntPtr Foreground() { return GetForegroundWindow(); }
     public static void Key(byte vk) { keybd_event(vk, 0, 1, UIntPtr.Zero); keybd_event(vk, 0, 3, UIntPtr.Zero); }
+
+    // CPU % since the last call, and memory load %
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    static long pIdle, pKernel, pUser;
+    public static int Cpu() {
+      long i, k, u; GetSystemTimes(out i, out k, out u);
+      long di = i - pIdle, total = (k - pKernel) + (u - pUser);
+      pIdle = i; pKernel = k; pUser = u;
+      if (total <= 0) return 0;
+      return (int)Math.Max(0, Math.Min(100, Math.Round((total - di) * 100.0 / total)));
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    class MEMSTATUSEX { public uint dwLength = 64; public uint dwMemoryLoad; public ulong a, b, c, d, e, f, g; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MEMSTATUSEX m);
+    public static int Mem() { var m = new MEMSTATUSEX(); GlobalMemoryStatusEx(m); return (int)m.dwMemoryLoad; }
   }
 }
 '@
@@ -104,7 +122,7 @@ namespace Island {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Island" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize" ShowActivated="False"
-        Width="480" Height="580" FontFamily="Segoe UI Variable Display, Segoe UI">
+        Width="480" Height="720" FontFamily="Segoe UI Variable Display, Segoe UI">
   <Window.Resources>
     <Style x:Key="RoundBtn" TargetType="Border">
       <Setter Property="Width" Value="38"/>
@@ -121,6 +139,27 @@ namespace Island {
       <Setter Property="HorizontalAlignment" Value="Center"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
+    <Style x:Key="Chip" TargetType="Border">
+      <Setter Property="Background" Value="#1C1C1E"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+    </Style>
+    <Style x:Key="ChipText" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#D0D0D5"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style x:Key="Bar" TargetType="Rectangle">
+      <Setter Property="Width" Value="2.6"/>
+      <Setter Property="Height" Value="14"/>
+      <Setter Property="RadiusX" Value="1.3"/>
+      <Setter Property="RadiusY" Value="1.3"/>
+      <Setter Property="Fill" Value="#5AC8FA"/>
+      <Setter Property="Margin" Value="1,0"/>
+      <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+    </Style>
   </Window.Resources>
   <Grid>
     <Border x:Name="Pill" Background="#000000" CornerRadius="19" Width="210" Height="38"
@@ -132,12 +171,23 @@ namespace Island {
         <!-- compact -->
         <Grid x:Name="Compact" Margin="10,0,14,0">
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
-            <Image x:Name="ActiveIcon" Width="20" Height="20"/>
+            <Grid Width="22" Height="22">
+              <Image x:Name="ActiveIcon" Width="20" Height="20"/>
+              <Border x:Name="ArtSmall" CornerRadius="6" Background="#2C2C2E" Visibility="Collapsed">
+                <TextBlock x:Name="ArtSmallNote" Style="{StaticResource Glyph}" FontSize="11" Text="&#xE8D6;"/>
+              </Border>
+            </Grid>
             <Border Background="#2A2A2E" CornerRadius="8" Margin="8,0,0,0" Padding="7,1,7,2" VerticalAlignment="Center">
               <TextBlock x:Name="TabCount" Foreground="#D0D0D5" FontSize="11" FontWeight="SemiBold"/>
             </Border>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <StackPanel x:Name="Wave" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed">
+              <Rectangle Style="{StaticResource Bar}"><Rectangle.RenderTransform><ScaleTransform ScaleY="0.4"/></Rectangle.RenderTransform></Rectangle>
+              <Rectangle Style="{StaticResource Bar}"><Rectangle.RenderTransform><ScaleTransform ScaleY="0.7"/></Rectangle.RenderTransform></Rectangle>
+              <Rectangle Style="{StaticResource Bar}"><Rectangle.RenderTransform><ScaleTransform ScaleY="0.5"/></Rectangle.RenderTransform></Rectangle>
+              <Rectangle Style="{StaticResource Bar}"><Rectangle.RenderTransform><ScaleTransform ScaleY="0.8"/></Rectangle.RenderTransform></Rectangle>
+            </StackPanel>
             <TextBlock x:Name="BoltSmall" Text="&#x26A1;" FontFamily="Segoe UI Symbol" Foreground="#FFD60A"
                        FontSize="11" VerticalAlignment="Center" Margin="0,0,3,0" Visibility="Collapsed"/>
             <TextBlock x:Name="PctSmall" Foreground="White" FontSize="12.5" FontWeight="SemiBold"
@@ -169,6 +219,8 @@ namespace Island {
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <Grid Grid.Row="0">
             <StackPanel HorizontalAlignment="Left">
@@ -192,10 +244,40 @@ namespace Island {
             </StackPanel>
           </Grid>
 
+          <!-- Wi-Fi / CPU / memory -->
+          <StackPanel x:Name="Stats" Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+            <Border Style="{StaticResource Chip}">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="NetGlyph" Style="{StaticResource Glyph}" FontSize="12" Text="&#xE701;" Margin="0,0,6,0"/>
+                <TextBlock x:Name="NetText" Style="{StaticResource ChipText}" MaxWidth="150"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Chip}"><TextBlock x:Name="CpuText" Style="{StaticResource ChipText}"/></Border>
+            <Border Style="{StaticResource Chip}"><TextBlock x:Name="MemText" Style="{StaticResource ChipText}"/></Border>
+          </StackPanel>
+
+          <!-- now playing -->
+          <Border x:Name="NowPlaying" Grid.Row="2" Background="#1C1C1E" CornerRadius="18" Padding="10" Margin="0,10,0,0" Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Border x:Name="ArtBig" Width="54" Height="54" CornerRadius="10" Background="#2C2C2E">
+                <TextBlock x:Name="ArtBigNote" Style="{StaticResource Glyph}" FontSize="20" Foreground="#8E8E93" Text="&#xE8D6;"/>
+              </Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                <TextBlock x:Name="NpTitle" Foreground="White" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="NpArtist" Foreground="#A1A1A6" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="NpApp" Foreground="#6E6E73" FontSize="10.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+
           <!-- media + volume (Tag = virtual key code) -->
-          <StackPanel x:Name="MediaBar" Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
+          <StackPanel x:Name="MediaBar" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
             <Border Style="{StaticResource RoundBtn}" Tag="177" ToolTip="Previous track"><TextBlock Style="{StaticResource Glyph}" Text="&#xE892;"/></Border>
-            <Border Style="{StaticResource RoundBtn}" Tag="179" ToolTip="Play / pause" Width="46" Height="46" CornerRadius="23"><TextBlock Style="{StaticResource Glyph}" FontSize="17" Text="&#xE768;"/></Border>
+            <Border Style="{StaticResource RoundBtn}" Tag="179" ToolTip="Play / pause" Width="46" Height="46" CornerRadius="23"><TextBlock x:Name="PlayGlyph" Style="{StaticResource Glyph}" FontSize="17" Text="&#xE768;"/></Border>
             <Border Style="{StaticResource RoundBtn}" Tag="176" ToolTip="Next track"><TextBlock Style="{StaticResource Glyph}" Text="&#xE893;"/></Border>
             <Border Width="1" Height="22" Background="#33FFFFFF" Margin="12,0"/>
             <Border Style="{StaticResource RoundBtn}" Tag="174" ToolTip="Volume down"><TextBlock Style="{StaticResource Glyph}" Text="&#xE993;"/></Border>
@@ -203,9 +285,9 @@ namespace Island {
             <Border Style="{StaticResource RoundBtn}" Tag="173" ToolTip="Mute"><TextBlock Style="{StaticResource Glyph}" Text="&#xE74F;"/></Border>
           </StackPanel>
 
-          <TextBlock x:Name="ListHeader" Grid.Row="2" Foreground="#8E8E93" FontSize="10.5" FontWeight="SemiBold"
+          <TextBlock x:Name="ListHeader" Grid.Row="4" Foreground="#8E8E93" FontSize="10.5" FontWeight="SemiBold"
                      Margin="4,16,0,6"/>
-          <ScrollViewer Grid.Row="3" MaxHeight="340" VerticalScrollBarVisibility="Hidden">
+          <ScrollViewer Grid.Row="5" MaxHeight="300" VerticalScrollBarVisibility="Hidden">
             <StackPanel x:Name="WinList"/>
           </ScrollViewer>
         </Grid>
@@ -219,7 +301,8 @@ $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x
 $ui = @{}
 foreach ($n in 'Pill','Compact','Alert','AlertIcon','AlertText','AlertPct','Expanded','ActiveIcon','TabCount',
                'BoltSmall','PctSmall','FillSmall','BigTime','DateText','BoltBig','PctBig','FillBig','BatStatus',
-               'MediaBar','ListHeader','WinList') {
+               'MediaBar','ListHeader','WinList','ArtSmall','ArtSmallNote','Wave','Stats','NetGlyph','NetText',
+               'CpuText','MemText','NowPlaying','ArtBig','ArtBigNote','NpTitle','NpArtist','NpApp','PlayGlyph') {
   $ui[$n] = $win.FindName($n)
 }
 $ui.Pill.Width = $Config.CompactWidth
@@ -241,6 +324,7 @@ $brGrey    = Brush '#8E8E93'
 $brCloseBg = Brush '#33FFFFFF'
 $brBtn     = Brush '#1AFFFFFF'
 $brBtnHov  = Brush '#3AFFFFFF'
+$brArtBg   = Brush '#2C2C2E'
 
 function Animate($el, $prop, [double]$to, [int]$ms = 380, [bool]$bounce = $true) {
   $a = New-Object System.Windows.Media.Animation.DoubleAnimation
@@ -309,7 +393,7 @@ $alertTimer.Add_Tick({
   $alertTimer.Stop()
   $script:alerting = $false
   if (-not $script:expanded) {
-    Set-PillShape $Config.CompactWidth 38 19 380
+    Set-PillShape (Get-CompactWidth) 38 19 380
     Show-Face 'Compact'
   }
 })
@@ -382,6 +466,154 @@ foreach ($b in $ui.MediaBar.Children) {
   $b.Add_MouseLeftButtonUp({ param($s, $e) [Island.Win]::Key([byte][int]$s.Tag) })
 }
 
+# --- now playing (Windows media session: Spotify, browsers, Media Player, ...) ------
+$script:playing   = $false
+$script:mediaMgr  = $null
+$script:trackKey  = ''
+$script:artBrush  = $null
+$asTask = $null
+if ($Config.ShowNowPlaying) {
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+      $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+  } catch { $Config.ShowNowPlaying = $false }
+}
+function Await($op, [Type]$type) {
+  $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+  if ($task.Wait(1500)) { $task.Result } else { $null }
+}
+function Get-MediaManager {
+  if (-not $script:mediaMgr) {
+    $script:mediaMgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) `
+                             ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  }
+  $script:mediaMgr
+}
+function Get-AppLabel([string]$id) {
+  if (-not $id) { return '' }
+  if ($id -match '!(.+)$') { $id = $Matches[1] }
+  $id = $id -replace '\.exe$', ''
+  ($id -split '\.')[-1]
+}
+function Get-ArtBrush($props) {
+  try {
+    if (-not $props.Thumbnail) { return $null }
+    $ras = Await ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+    if (-not $ras) { return $null }
+    $src = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($ras)
+    $ms = New-Object System.IO.MemoryStream
+    $src.CopyTo($ms); $src.Dispose(); $ms.Position = 0
+    $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.StreamSource = $ms; $bi.EndInit(); $bi.Freeze()
+    $br = New-Object System.Windows.Media.ImageBrush $bi
+    $br.Stretch = 'UniformToFill'; $br.Freeze()
+    $br
+  } catch { $null }
+}
+
+function Set-Art($border, $note, $brush) {
+  if ($brush) { $border.Background = $brush; $note.Visibility = 'Collapsed' }
+  else        { $border.Background = $brArtBg; $note.Visibility = 'Visible' }
+}
+
+function Update-Media {
+  if (-not $Config.ShowNowPlaying) { return }
+  $session = $null; $props = $null; $isPlaying = $false
+  try {
+    $mgr = Get-MediaManager
+    if ($mgr) { $session = $mgr.GetCurrentSession() }
+    if ($session) {
+      $isPlaying = $session.GetPlaybackInfo().PlaybackStatus -eq 'Playing'
+      $props = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+    }
+  } catch { $session = $null }
+
+  $hasTrack = $props -and $props.Title
+  if ($hasTrack) {
+    $key = "$($session.SourceAppUserModelId)|$($props.Title)|$($props.Artist)"
+    if ($key -ne $script:trackKey) {
+      $script:trackKey = $key
+      $script:artBrush = Get-ArtBrush $props
+      Set-Art $ui.ArtBig $ui.ArtBigNote $script:artBrush
+      Set-Art $ui.ArtSmall $ui.ArtSmallNote $script:artBrush
+      $ui.NpTitle.Text  = $props.Title
+      $ui.NpArtist.Text = if ($props.Artist) { $props.Artist } elseif ($props.AlbumTitle) { $props.AlbumTitle } else { '' }
+      $ui.NpArtist.Visibility = if ($ui.NpArtist.Text) { 'Visible' } else { 'Collapsed' }
+    }
+    $state = if ($isPlaying) { 'Playing' } else { 'Paused' }
+    $ui.NpApp.Text = "$state  $([char]0xB7)  $(Get-AppLabel $session.SourceAppUserModelId)"
+  } else { $script:trackKey = '' }
+
+  $wasVisible = $ui.NowPlaying.Visibility -eq 'Visible'
+  $ui.NowPlaying.Visibility = if ($hasTrack) { 'Visible' } else { 'Collapsed' }
+  $ui.PlayGlyph.Text = if ($isPlaying) { [string][char]0xE769 } else { [string][char]0xE768 }
+
+  $nowPlaying = [bool]($hasTrack -and $isPlaying)
+  if ($nowPlaying -ne $script:playing) {
+    $script:playing = $nowPlaying
+    $v = if ($nowPlaying) { 'Visible' } else { 'Collapsed' }
+    $ui.ArtSmall.Visibility = $v; $ui.Wave.Visibility = $v
+    $ui.ActiveIcon.Visibility = if ($nowPlaying) { 'Hidden' } else { 'Visible' }
+    if (-not $script:expanded -and -not $script:alerting) { Set-PillShape (Get-CompactWidth) 38 19 420 }
+  }
+  if ($script:expanded -and ($wasVisible -ne ($ui.NowPlaying.Visibility -eq 'Visible'))) {
+    Animate $ui.Pill $HeightP (Get-ExpandedHeight) 300 $false
+  }
+}
+
+function Get-CompactWidth { if ($script:playing) { $Config.CompactWidth + 46 } else { $Config.CompactWidth } }
+
+# waveform bars bounce forever; they're only visible while something plays
+$durations = 0.42, 0.58, 0.36, 0.50
+for ($i = 0; $i -lt $ui.Wave.Children.Count; $i++) {
+  $a = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $a.From = 0.25; $a.To = 1.0
+  $a.Duration = [TimeSpan]::FromSeconds($durations[$i])
+  $a.AutoReverse = $true
+  $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+  $a.EasingFunction = New-Object System.Windows.Media.Animation.SineEase
+  $ui.Wave.Children[$i].RenderTransform.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $a)
+}
+
+# --- Wi-Fi / CPU / memory ---------------------------------------------------------------
+$script:netTick = 0
+function Update-Network {
+  $ssid = $null; $signal = $null
+  try {
+    foreach ($line in (netsh wlan show interfaces 2>$null)) {
+      if ($line -match '^\s+SSID\s+:\s*(.+)$')   { $ssid = $Matches[1].Trim() }
+      if ($line -match '^\s+Signal\s+:\s*(\d+)%') { $signal = $Matches[1] }
+    }
+  } catch {}
+  if ($ssid) {
+    $ui.NetGlyph.Text = [string][char]0xE701
+    $ui.NetText.Text = if ($signal) { "$ssid  $signal%" } else { $ssid }
+    $ui.NetGlyph.Foreground = $brWhite
+  } elseif ([System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()) {
+    $ui.NetGlyph.Text = [string][char]0xE839
+    $ui.NetText.Text = 'Wired'
+    $ui.NetGlyph.Foreground = $brWhite
+  } else {
+    $ui.NetGlyph.Text = [string][char]0xE701
+    $ui.NetText.Text = 'Offline'
+    $ui.NetGlyph.Foreground = $brRed
+  }
+}
+function Update-Stats {
+  if (-not $Config.ShowStats) { $ui.Stats.Visibility = 'Collapsed'; return }
+  $cpu = [Island.Win]::Cpu()
+  if ($script:expanded) {
+    $ui.CpuText.Text = "CPU  $cpu%"
+    $ui.MemText.Text = "Memory  $([Island.Win]::Mem())%"
+  }
+  if ($script:netTick -le 0) { Update-Network; $script:netTick = 10 }
+  $script:netTick--
+}
+
 # --- window list -------------------------------------------------------------------
 $onRowEnter = {
   param($s, $e)
@@ -395,6 +627,7 @@ $onRowLeave = {
 }
 $onRowClick = {
   param($s, $e)
+  $e.Handled = $true
   [Island.Win]::Activate([IntPtr]$s.Tag)
   $script:lastFg = [IntPtr]$s.Tag
   Collapse-Island
@@ -475,6 +708,7 @@ function Build-List {
 }
 
 function Get-ExpandedHeight {
+  $ui.Expanded.UpdateLayout()   # makes sure the window list is laid out before measuring
   $ui.Expanded.Measure((New-Object System.Windows.Size $Config.ExpandedWidth, ([double]::PositiveInfinity)))
   [math]::Ceiling($ui.Expanded.DesiredSize.Height)
 }
@@ -524,6 +758,8 @@ function Expand-Island {
   $alertTimer.Stop(); $script:alerting = $false
   $script:expanded = $true
   Update-Windows
+  Update-Stats
+  Update-Media
   $script:listSig = ''
   Build-List
   Set-PillShape $Config.ExpandedWidth (Get-ExpandedHeight) 30 420
@@ -533,15 +769,19 @@ function Expand-Island {
 function Collapse-Island {
   if (-not $script:expanded) { return }
   $script:expanded = $false
-  Set-PillShape $Config.CompactWidth 38 19 380
+  Set-PillShape (Get-CompactWidth) 38 19 380
   Show-Face 'Compact'
 }
 
 $collapseTimer = New-Object System.Windows.Threading.DispatcherTimer
 $collapseTimer.Interval = [TimeSpan]::FromMilliseconds($Config.CollapseDelayMs)
 $collapseTimer.Add_Tick({ $collapseTimer.Stop(); Collapse-Island })
-$ui.Pill.Add_MouseEnter({ $collapseTimer.Stop(); Expand-Island })
-$ui.Pill.Add_MouseLeave({ $collapseTimer.Start() })
+$hoverTimer = New-Object System.Windows.Threading.DispatcherTimer
+$hoverTimer.Interval = [TimeSpan]::FromMilliseconds([math]::Max(1, $Config.HoverDelayMs))
+$hoverTimer.Add_Tick({ $hoverTimer.Stop(); Expand-Island })
+$ui.Pill.Add_MouseEnter({ $collapseTimer.Stop(); if (-not $script:expanded) { $hoverTimer.Start() } })
+$ui.Pill.Add_MouseLeave({ $hoverTimer.Stop(); $collapseTimer.Start() })
+$ui.Pill.Add_MouseLeftButtonUp({ if (-not $script:expanded) { $hoverTimer.Stop(); Expand-Island } })
 
 # --- start with Windows ------------------------------------------------------------
 $RunKey  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -616,6 +856,8 @@ $tick.Add_Tick({
     Update-Clock
     Update-Battery
     Update-Windows
+    try { Update-Media } catch {}
+    try { Update-Stats } catch {}
     if (-not $win.Topmost) { $win.Topmost = $true }
     $wantLeft = ([System.Windows.SystemParameters]::PrimaryScreenWidth - $win.Width) / 2
     if ([math]::Abs($win.Left - $wantLeft) -gt 1) { Place-Window }   # screen size changed
@@ -623,6 +865,8 @@ $tick.Add_Tick({
 })
 
 Update-Clock; Update-Battery; Update-Windows
+try { Update-Media } catch {}
+try { Update-Stats } catch {}
 $tick.Start()
 try { $win.ShowDialog() | Out-Null }
 finally {
